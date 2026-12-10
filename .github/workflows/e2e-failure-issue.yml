@@ -1,0 +1,95 @@
+name: E2E Failure Issue
+
+# Keeps one rolling GitHub issue for a failing e2e test or canary: opens it on
+# the first failure, comments on it for each later failure, and closes it on
+# the next success. Call it from a job that depends on the test job:
+#
+#   report:
+#     needs: e2e
+#     if: always()
+#     permissions:
+#       issues: write
+#     uses: aws-geospatial/github-workflows-for-amazon-location/.github/workflows/e2e-failure-issue.yml@main
+#     with:
+#       result: ${{ needs.e2e.result }}
+#       package: "@scope/my-package@latest"
+
+on:
+  workflow_call:
+    inputs:
+      result:
+        description: "Result of the test job: success | failure | cancelled | skipped. Pass needs.<job>.result."
+        required: true
+        type: string
+      package:
+        description: "What was tested, shown in the issue, for example a package name and version."
+        required: false
+        type: string
+        default: ""
+      label:
+        description: "Label that identifies the rolling issue."
+        required: false
+        type: string
+        default: "e2e-canary-failure"
+      title:
+        description: "Title of the issue when it is opened."
+        required: false
+        type: string
+        default: "E2E tests failing against the published package"
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Update the rolling e2e failure issue
+        uses: actions/github-script@v7
+        env:
+          RESULT: ${{ inputs.result }}
+          PACKAGE: ${{ inputs.package }}
+          LABEL: ${{ inputs.label }}
+          TITLE: ${{ inputs.title }}
+        with:
+          script: |
+            const { RESULT: result, PACKAGE: pkg, LABEL: label, TITLE: title } = process.env;
+            const { owner, repo } = context.repo;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+
+            const { data: open } = await github.rest.issues.listForRepo({ owner, repo, labels: label, state: "open" });
+            const existing = open[0];
+
+            if (result === "failure") {
+              const details = [
+                ...(pkg ? [`- Package: \`${pkg}\``] : []),
+                `- Trigger: \`${context.eventName}\``,
+                `- Run: ${runUrl}`,
+              ].join("\n");
+              if (existing) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body: `Failed again.\n\n${details}` });
+                return;
+              }
+              try {
+                await github.rest.issues.createLabel({ owner, repo, name: label, color: "d73a4a" });
+              } catch (e) {
+                if (e.status !== 422) throw e; // 422: the label already exists
+              }
+              await github.rest.issues.create({
+                owner,
+                repo,
+                title,
+                labels: [label],
+                body: [
+                  "The e2e tests failed.",
+                  "",
+                  details,
+                  "",
+                  "This issue stays open and collects later failures until a run passes.",
+                ].join("\n"),
+              });
+            } else if (result === "success" && existing) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body: `Passing again: ${runUrl}` });
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: "closed" });
+            }

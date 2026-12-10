@@ -23,6 +23,13 @@ on:
         required: false
         type: string
         default: ""
+    outputs:
+      published:
+        description: "Whether this package.json version was already on npm before this run (true) or was new and published by this run (false)"
+        value: ${{ jobs.release-check.outputs.published }}
+      current-version:
+        description: "The package.json version"
+        value: ${{ jobs.release-check.outputs.current-version }}
 
 jobs:
   release-check:

@@ -1,0 +1,117 @@
+name: Read integration-test configuration
+description: >-
+  Assumes a repository's test role through GitHub OIDC, reads SSM parameters
+  and, optionally, an Amazon Location API key value, and returns them as masked
+  step outputs. The AWS credentials stay inside this action: later steps see
+  only the values, never the credentials.
+
+# Usage (the calling job needs `permissions: id-token: write`):
+#
+#   - id: config
+#     uses: aws-geospatial/github-workflows-for-amazon-location/.github/actions/test-credentials@<commit-sha>
+#     with:
+#       account-id: ${{ vars.TEST_AWS_ACCOUNT_ID }}
+#       role-name: my-sdk-ci-github
+#       parameters: |
+#         /path/to/identity-pool-id
+#       api-key-arn-parameter: /path/to/api-key-arn
+#   - env:
+#       IDENTITY_POOL_ID: ${{ fromJSON(steps.config.outputs.values)['identity-pool-id'] }}
+#       API_KEY: ${{ steps.config.outputs.api-key }}
+#     run: ...
+#
+# Pin this action to a commit SHA: it handles credentials.
+#
+# Never use it in a workflow triggered by pull_request_target, or in any job
+# that runs code from a fork. Fork pull_request runs get no OIDC token, so the
+# role cannot be assumed there.
+
+inputs:
+  account-id:
+    description: Test AWS account ID. Pass vars.TEST_AWS_ACCOUNT_ID.
+    required: true
+  role-name:
+    description: IAM role to assume through GitHub OIDC.
+    required: true
+  region:
+    description: Region of the role's resources.
+    required: false
+    default: us-east-1
+  parameters:
+    description: >-
+      SSM parameter names to read, one per line. Each output key is the part
+      after the last "/", so "/a/b/tracker-name" becomes "tracker-name".
+    required: true
+  api-key-arn-parameter:
+    description: >-
+      Optional SSM parameter that holds an Amazon Location API key ARN. When
+      set, the action also reads the key value with geo:DescribeKey and returns
+      it as the api-key output.
+    required: false
+    default: ""
+
+outputs:
+  values:
+    description: JSON object of the parameter values, keyed by the last part of each name.
+    value: ${{ steps.read.outputs.values }}
+  api-key:
+    description: The API key value, when api-key-arn-parameter is set.
+    value: ${{ steps.read.outputs.api-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check inputs
+      shell: bash
+      env:
+        ACCOUNT_ID: ${{ inputs.account-id }}
+      run: |
+        if [[ -z "$ACCOUNT_ID" ]]; then
+          echo "::error::account-id is empty. Set the TEST_AWS_ACCOUNT_ID repository variable."
+          exit 1
+        fi
+
+    - name: Assume the test role
+      id: aws
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: arn:aws:iam::${{ inputs.account-id }}:role/${{ inputs.role-name }}
+        aws-region: ${{ inputs.region }}
+        role-duration-seconds: 900
+        # Keep the credentials out of the job environment, so only the next
+        # step sees them.
+        output-env-credentials: false
+        output-credentials: true
+
+    - name: Read values
+      id: read
+      shell: bash
+      env:
+        AWS_REGION: ${{ inputs.region }}
+        AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        PARAMETERS: ${{ inputs.parameters }}
+        API_KEY_ARN_PARAMETER: ${{ inputs.api-key-arn-parameter }}
+      run: |
+        set -euo pipefail
+        get() { aws ssm get-parameter --name "$1" --query Parameter.Value --output text; }
+
+        # Values read through the CLI are not masked automatically the way
+        # secrets.* values are, so mask each one before it reaches any output.
+        json='{}'
+        while IFS= read -r name; do
+          name="$(echo "$name" | xargs)"
+          [[ -z "$name" ]] && continue
+          value="$(get "$name")"
+          echo "::add-mask::$value"
+          json="$(jq -c --arg k "${name##*/}" --arg v "$value" '. + {($k): $v}' <<<"$json")"
+        done <<<"$PARAMETERS"
+        echo "values=$json" >> "$GITHUB_OUTPUT"
+
+        if [[ -n "$API_KEY_ARN_PARAMETER" ]]; then
+          arn="$(get "$API_KEY_ARN_PARAMETER")"
+          key="$(aws location describe-key --key-name "${arn##*/}" --query Key --output text)"
+          echo "::add-mask::$key"
+          echo "api-key=$key" >> "$GITHUB_OUTPUT"
+        fi
