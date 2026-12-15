@@ -99,12 +99,19 @@ jobs:
 
       - name: Prepare release
         id: prepare_release
+        env:
+          VERSION: ${{ steps.package-version.outputs.current-version }}
+        # Decide in bash instead of with the semver package, which a calling
+        # repo only has if one of its dev dependencies happens to pull it in.
+        # Per semver, a version is a prerelease when a "-" follows the
+        # MAJOR.MINOR.PATCH core; "+" starts build metadata, which may also
+        # contain "-", so drop it first.
         run: |
-          RELEASE_TYPE="$(node -e "console.log(require('semver').prerelease('${{ steps.package-version.outputs.current-version }}') ? 'prerelease' : 'regular')")"
-          if [[ $RELEASE_TYPE == 'regular' ]]; then
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          else
+          core_and_pre="${VERSION%%+*}"
+          if [[ "$core_and_pre" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish to NPM (release)
