@@ -18,6 +18,13 @@ on:
         required: false
         type: string
         default: ""
+    outputs:
+      published:
+        description: "Whether this version was already released before this run (true) or was new and released by this run (false)"
+        value: ${{ jobs.release-check.outputs.published }}
+      current-version:
+        description: "The package version"
+        value: ${{ jobs.release-check.outputs.current-version }}
     secrets:
       SONATYPE_ACCOUNT_USERNAME:
         required: true
