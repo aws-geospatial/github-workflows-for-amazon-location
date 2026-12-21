@@ -125,7 +125,9 @@ jobs:
         run: ./gradlew :library:publishAndReleaseToMavenCentral
 
   release_to_github:
-    needs: publish_to_maven
+    # Needs release-check too: a job can read outputs only from the jobs it
+    # lists in needs, and without it the tag is named just "v".
+    needs: [release-check, publish_to_maven]
     runs-on: ubuntu-latest
     permissions:
       contents: write
